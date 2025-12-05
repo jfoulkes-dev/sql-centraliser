@@ -1,110 +1,164 @@
 # SQL Centraliser
 
-SQL Centraliser is a lightweight, on-premise–friendly data ingestion system designed to synchronise multiple SQL Server databases into a single consolidated analytical store. It provides a secure and simple architecture where each customer/site runs a local Sync Agent that pushes data outbound only, allowing safe deployment behind firewalls with no inbound connectivity.
+SQL Centraliser is a lightweight, firewall-friendly data ingestion system built to synchronise multiple on-premise SQL Server databases into a single consolidated analytical store. Each site runs a small Sync Agent service that pushes data outbound over HTTPS to a central API. No inbound connectivity or VPNs are required.
 
-SQL Centraliser is ideal for organisations with many isolated SQL databases that need to be centrally analysed, reported on, or monitored without complex integration overhead.
+SQL Centraliser is ideal for environments where many isolated SQL databases must be centrally analysed, monitored, or reported on, without complex integration work.
 
 ---
 
 ## Features (v1)
 
-### ✔ Multi-database synchronisation
-Each site installs a small Sync Agent that extracts data from its local SQL Server database and securely uploads it to the central service.
+### Multi-database synchronisation
+Each site installs a Sync Agent that extracts data from its local SQL Server instance and securely uploads it to the central service.
 
-### ✔ Outbound-only communication
-No ports need to be opened. Agents communicate with the central API using outbound HTTPS only.
+### Outbound-only communication
+Agents communicate over HTTPS using outbound requests only. No firewall changes are required.
 
-### ✔ Lightweight Sync Agent
+### Lightweight Sync Agent
 A cross-platform .NET service that:
-- Connects to the local SQL Server database
-- Reads and sends data in batches
-- Authenticates using Agent ID + API Key
-- Respects local configuration
-- Runs on a schedule or continuously
 
-### ✔ Central API with Admin UI
-A single ASP.NET Core application providing:
-- Public endpoints for agents to upload sync batches
-- Secure admin-only UI (protected with ASP.NET Identity)
-- Management of agents (create, enable/disable, rotate keys)
-- Visibility into sync status and history
-- Storage of sync metadata in a central PostgreSQL database
+- Connects to the local SQL Server database  
+- Reads and transfers data in batches  
+- Authenticates using an Agent ID + API key  
+- Runs on a schedule defined centrally  
+- Logs local activity for diagnostics  
 
-### ✔ Secure agent authentication
+### Central API and Admin UI
+A unified ASP.NET Core application that provides:
+
+- A protected admin portal secured with ASP.NET Identity  
+- Agent creation and API key management  
+- Sync policy configuration per agent  
+- Table selection configuration per agent  
+- Visibility into sync history, last seen timestamps, and logs  
+
+### Secure agent authentication
 Agents authenticate using:
-- **AgentId**
-- **API Key (hashed centrally, plain only stored locally)**  
-No database credentials ever leave the local machine.
 
-### ✔ Simple, extensible metadata store
-The central database stores:
-- Agents  
-- API key hashes  
-- Sync run history  
-- Upload logs  
-- Basic configuration for how each agent should sync  
+- **AgentId**  
+- **API Key** (hashed centrally, stored in plaintext only on the agent machine)  
 
-(Local SQL Server connection strings remain on the agent machine only.)
+Local SQL database credentials never leave the agent server.
 
-### ✔ Minimal infrastructure requirements
-No message queues, event buses, or distributed compute required for v1.  
-Designed to run on a single VM or container.
+### Central metadata storage
+A PostgreSQL database stores:
 
----
+- Identity tables (users, roles)  
+- Agents and API keys  
+- Sync policies  
+- Table selection per agent  
+- Sync run history and logs  
 
+The central metadata layer never stores connection strings or passwords.
 
-**Agent Responsibilities**
-- Reads local config (`AgentId`, `ApiKey`, connection string)
-- Connects to local SQL Server
-- Extracts data in batches
-- Sends batches over HTTPS to central API
-- Logs local activity
-
-**Central API Responsibilities**
-- Validates agent authentication
-- Receives sync batches
-- Writes metadata into central store
-- Provides web UI for admins
-- Handles agent registration and key management
+### Minimal infrastructure requirements
+No queues, event buses, or distributed processing layers are needed for v1. All ingestion is handled directly by the Central API.
 
 ---
 
-## Components
+## Sync Policy (When the agent syncs)
 
-### 🔹 Sync Agent
-A lightweight background service installed alongside each source database.
+Each agent has a centrally defined sync policy that determines *when* it should run.
 
-The agent:
-- Loads its config from a local JSON file
-- Connects to SQL Server using the local connection string
-- Pulls data incrementally (v1: simple batch extraction)
-- Uploads batches to the central API
-- Runs on an interval or continuous loop
-- Stores no secrets beyond its local DB credentials
+Fields include:
 
-### 🔹 Central API & Admin UI
-A unified ASP.NET Core application providing:
-- Identity-protected admin interface
-- REST API endpoints for agent communication
-- CRUD operations for agents
-- Secure API key generation and hashing
-- Sync logging and status dashboards
+- **IsEnabled**  
+  Enables or disables syncing for the agent.
 
-The admin UI uses ASP.NET Identity and ships with a seeded default admin account.
+- **SyncMode**  
+  One of:  
+  - `"Manual"` – agent runs only when explicitly triggered  
+  - `"Interval"` – agent runs every N minutes  
+  - `"Daily"` – agent runs once per day at a scheduled UTC time  
 
-### 🔹 Central Metadata Database
+- **IntervalMinutes**  
+  Used when `SyncMode == "Interval"`.
+
+- **DailyTimeUtc**  
+  Used when `SyncMode == "Daily"`.
+
+The agent downloads its policy via the `/api/agent/config` endpoint and enforces it locally.
+
+---
+
+## Table Selection (What the agent syncs)
+
+The central UI allows defining which tables each agent should sync.
+
+For each agent, the metadata includes:
+
+- Schema name (e.g. `dbo`)  
+- Table name (e.g. `Assets`)  
+- Sync mode (`Full` for v1)  
+- Enabled/disabled flag  
+
+Agents only extract and upload data from tables explicitly selected for them.
+
+This allows:
+
+- Different agents to sync different sets of tables  
+- A centralised and controlled ingestion model  
+- Incremental introduction of new tables  
+
+---
+
+## Agent Configuration (Local)
+
+Each agent stores only its *local* database connection details and credentials.  
+These do not leave the machine.
+
+Example `config.json`:
+
+    {
+      "agentId": "YOUR_AGENT_ID",
+      "apiKey": "YOUR_AGENT_API_KEY",
+      "database": {
+        "server": "SQL01",
+        "name": "EquipProd",
+        "authenticationMode": "SqlAuth",
+        "user": "syncuser",
+        "password": "secret",
+        "encrypt": true,
+        "trustServerCertificate": false
+      }
+    }
+
+The Sync Agent builds its own SQL connection string from these structured fields.  
+The central system never stores or receives database passwords.
+
+---
+
+## Component Overview
+
+### Sync Agent
+A lightweight .NET background service that:
+
+- Loads local configuration  
+- Pulls sync policy and table selections from central  
+- Extracts data from SQL Server  
+- Sends data batches over HTTPS  
+- Reports sync status and health  
+
+### Central API & Admin UI
+An ASP.NET Core application providing:
+
+- Authenticated admin interface via ASP.NET Identity  
+- Endpoints for receiving batches, registering agents, and serving config  
+- Management of sync policies and table selections  
+- Logging and sync history tracking  
+
+### Metadata Database
 Stores:
-- Identity tables (users, roles)
-- Agent definitions
-- API key hashes
-- Sync run history
-- Upload metadata
-- Configuration objects
 
-Does **not** store:
-- Local SQL connection strings  
-- Local credentials  
-- Server/database names (v1)
+- Agents  
+- API keys (hashed)  
+- Sync policies  
+- Table selections  
+- Sync run history  
+- Identity tables for admin authentication  
 
 ---
 
+## License
+
+SQL Centraliser is open source and available under the **MIT License**.
