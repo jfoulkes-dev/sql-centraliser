@@ -1,0 +1,6 @@
+<Solution>
+  <Folder Name="/src/" />
+  <Folder Name="/src/Core/">
+    <Project Path="src/Core/SqlCentraliser.Domain/SqlCentraliser.Domain.csproj" Id="4e5c7406-5e76-43da-b5b3-db15fae0b486" />
+  </Folder>
+</Solution>
